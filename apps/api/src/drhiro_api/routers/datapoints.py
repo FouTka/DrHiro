@@ -124,6 +124,10 @@ def log_data_point(
         raise HTTPException(status_code=422, detail="metric_type is required.")
     now = datetime.now(timezone.utc)
     start = req.measured_at or now
+    md = {"note": req.note} if req.note else None
+    if metric == "weight" and isinstance(req.value, dict):
+        from drhiro_api.services.weight_quality import apply_weight_jump_flag
+        md = apply_weight_jump_flag(db, user.id, start, req.value.get("weight_kg"), md)
     m = Measurement(
         user_id=user.id,
         metric_type=metric,
@@ -135,7 +139,7 @@ def log_data_point(
         source_record_id=f"manual-{uuid.uuid4().hex}",
         recording_method="manual",
         confidence=1.0,
-        metadata_json={"note": req.note} if req.note else None,
+        metadata_json=md,
     )
     db.add(m)
     audit(db, "user", str(user.id), user.id, f"ingest.manual_{metric}", "measurement", str(m.id))

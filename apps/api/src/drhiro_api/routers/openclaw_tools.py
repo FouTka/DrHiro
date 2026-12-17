@@ -368,17 +368,21 @@ class ManualWeightTool(BaseModel):
 
 @router.post("/create_manual_weight", response_model=ToolResponse)
 def tool_create_weight(req: ManualWeightTool, user: User = Depends(_resolve_user), db: Session = Depends(get_db)):
+    from drhiro_api.services.weight_quality import apply_weight_jump_flag
+    start_at = req.measured_at or datetime.now(timezone.utc)
+    md = apply_weight_jump_flag(db, user.id, start_at, req.value)
     m = Measurement(
         user_id=user.id,
         metric_type=MetricType.WEIGHT,
-        start_at=req.measured_at or datetime.now(timezone.utc),
-        end_at=req.measured_at or datetime.now(timezone.utc),
+        start_at=start_at,
+        end_at=start_at,
         value_json={"weight_kg": req.value},
         unit="kg",
         source_provider="manual",
         source_record_id=f"tool-{uuid.uuid4().hex}",
         recording_method="manual",
         confidence=1.0,
+        metadata_json=md,
     )
     db.add(m)
     db.flush()
