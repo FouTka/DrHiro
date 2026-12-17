@@ -83,10 +83,16 @@ USDA_NUTRIENT_MAP: dict[float, str] = {
     1165: "thiamin",                 # Thiamin (mg)
     1166: "riboflavin",              # Riboflavin (mg)
     1167: "niacin",                  # Niacin (mg)
-    1170: "pantothenic_acid",       # Pantothenic acid (mg)
+    1170: "pantothenic",            # Pantothenic acid (mg)
     1175: "vitamin_b6",             # Vitamin B-6 (mg)
-    1177: "vitamin_b12",            # Vitamin B-12 (µg)
-    1178: "vitamin_a",              # Vitamin A, IU
+    # FDC ids must agree with drhiro_nutrition.micros.NUTRIENT_CATALOGUE:
+    # 1106 = Vitamin A, RAE (number 320); 1178 = Vitamin B-12 (number 418);
+    # 1190 = Folate, DFE (number 435); 1177 = Folate, total (number 417).
+    # Never map 1177/1178 onto the swapped vitamin_a/vitamin_b12 aliases.
+    1106: "vitamin_a",              # Vitamin A, RAE (µg)
+    1177: "folate_total",           # Folate, total (µg)
+    1178: "vitamin_b12",            # Vitamin B-12 (µg)
+    1190: "folate",                 # Folate, DFE (µg)
     1109: "vitamin_e",              # Vitamin E (alpha-tocopherol) (mg)
     1185: "vitamin_k",              # Vitamin K (phylloquinone) (µg)
     1180: "choline",                 # Choline, total (mg)
@@ -107,6 +113,17 @@ USDA_NUTRIENT_MAP: dict[float, str] = {
     295: "fiber_soluble",            # Fiber, soluble (g)
     297: "fiber_insoluble",          # Fiber, insoluble (g)
 }
+
+
+def usda_nutrient_code(nutrient_id: float, number: str | None = None) -> str:
+    """Map a USDA/FDC nutrient id to drHiro's nutrient_code.
+
+    Falls back to the legacy nutrient number when an id is not explicitly
+    mapped (e.g. legacy-only ids). Catalogue codes (vitamin_a, vitamin_b12,
+    folate, ...) MUST come from USDA_NUTRIENT_MAP so the FDC id → code
+    mapping stays pinned to drhiro_nutrition.micros.NUTRIENT_CATALOGUE.
+    """
+    return USDA_NUTRIENT_MAP.get(nutrient_id, number or f"usda_{nutrient_id}")
 
 
 def _categorize_nutrient(name: str, unit: str, rank: int) -> str:
@@ -299,7 +316,7 @@ def _do_import(db) -> None:
                     number = nut_obj.get("number", "")
                     unit = nut_obj.get("unitName", "")
                     rank = nut_obj.get("rank", 0)
-                    code = USDA_NUTRIENT_MAP.get(nid, number or f"usda_{nid}")
+                    code = usda_nutrient_code(nid, number)
                     category = _categorize_nutrient(name, unit, rank)
                     all_nutrients[nid] = {
                         "code": code,
