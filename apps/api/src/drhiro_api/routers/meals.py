@@ -30,6 +30,7 @@ from drhiro_api.food_search import (
 )
 from drhiro_api.config import get_settings
 from drhiro_api.services.jev_client import jev_verify
+from drhiro_api.services.food_micros import attach_micro_food
 from drhiro_api.services.food_sanity import llm_values_plausible
 from drhiro_api.services.food_translate import translate_food_to_english
 from drhiro_api.models import DataSource, Food, FoodCatalogItem, FoodNutrient, Meal, MealItem, Nutrient, User
@@ -634,6 +635,12 @@ def create_meal(req: MealCreateRequest, user: User = Depends(get_current_user), 
             source=source or "manual",
             confidence=conf,
         )
+        if item.food_catalog_item_id is None:
+            # Attach the canonical food for micros at creation time so a fresh
+            # from-text meal shows values without a separate match call.
+            # Best-effort: never fails the log. Explicit catalog picks are
+            # left untouched (they already resolve via food_catalog_item_id).
+            attach_micro_food(db, mi)
         db.add(mi)
         if nutrients:
             totals_kcal += nutrients.get("kcal") or 0
