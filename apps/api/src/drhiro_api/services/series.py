@@ -572,7 +572,8 @@ def _nutrition_series(db, user, tz, key, days, start, end) -> list[DayValue]:
 def _activity_series(db, user, days, start, end) -> list[DayValue]:
     rows = (db.query(Activity)
             .filter(Activity.user_id == user.id,
-                    Activity.activity_date >= start, Activity.activity_date <= end)
+                    Activity.activity_date >= start, Activity.activity_date <= end,
+                    Activity.deleted_at.is_(None))
             .all())
     by_day: dict[date, float] = {}
     n_by_day: dict[date, int] = {}

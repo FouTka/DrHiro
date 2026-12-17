@@ -602,7 +602,8 @@ def list_activities(date: str | None = Query(None), days: int = Query(30, ge=1, 
     if date:
         d = date_type.fromisoformat(date)
         rows = (db.query(Activity)
-                .filter(Activity.user_id == user.id, Activity.activity_date == d)
+                .filter(Activity.user_id == user.id, Activity.activity_date == d,
+                        Activity.deleted_at.is_(None))
                 .order_by(Activity.created_at).all())
         items = [_activity_out(a) for a in rows]
         ex_start, ex_end = local_calendar_date_window(d.isoformat(), tz)
@@ -613,7 +614,8 @@ def list_activities(date: str | None = Query(None), days: int = Query(30, ge=1, 
     end = nutrition_date(datetime.now(timezone.utc), tz)
     start = end - timedelta(days=days - 1)
     rows = (db.query(Activity)
-            .filter(Activity.user_id == user.id, Activity.activity_date >= start, Activity.activity_date <= end)
+            .filter(Activity.user_id == user.id, Activity.activity_date >= start,
+                    Activity.activity_date <= end, Activity.deleted_at.is_(None))
             .all())
     by_day: dict[str, float] = {}
     sessions_by_day: dict[str, int] = {}
@@ -697,7 +699,8 @@ def create_activity(req: ActivityCreate, user: User = Depends(get_current_user),
 
 @router.delete("/activities/{activity_id}")
 def delete_activity(activity_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    a = db.query(Activity).filter(Activity.id == activity_id, Activity.user_id == user.id).first()
+    a = db.query(Activity).filter(Activity.id == activity_id, Activity.user_id == user.id,
+                                  Activity.deleted_at.is_(None)).first()
     if not a:
         raise HTTPException(status_code=404, detail="Activity not found")
     db.delete(a)
@@ -737,7 +740,8 @@ def energy_balance(days: int = Query(30, ge=1, le=366),
     # sport activities by day
     acts = (db.query(Activity)
             .filter(Activity.user_id == user.id,
-                    Activity.activity_date >= start, Activity.activity_date <= end).all())
+                    Activity.activity_date >= start, Activity.activity_date <= end,
+                    Activity.deleted_at.is_(None)).all())
     sport: dict[str, float] = {}
     for a in acts:
         sport[a.activity_date.isoformat()] = sport.get(a.activity_date.isoformat(), 0.0) + a.calories_burned
@@ -1182,7 +1186,8 @@ def trends_bucketed(
         # sport (manual Activity rows) by local day
         sport_rows = (db.query(Activity)
                       .filter(Activity.user_id == user.id,
-                              Activity.activity_date >= start, Activity.activity_date <= end)
+                              Activity.activity_date >= start, Activity.activity_date <= end,
+                              Activity.deleted_at.is_(None))
                       .all())
         sport: dict[date_type, float] = {}
         for a in sport_rows:

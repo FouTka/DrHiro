@@ -1021,7 +1021,8 @@ class DeleteActivityTool(BaseModel):
 def tool_delete_activity(req: DeleteActivityTool, user: User = Depends(_resolve_user), db: Session = Depends(get_db)):
     """Delete one of the user's LOGGED activities by id (from list_activities)."""
     a = (db.query(Activity)
-         .filter(Activity.id == _maybe_uuid(req.activity_id), Activity.user_id == user.id)
+         .filter(Activity.id == _maybe_uuid(req.activity_id), Activity.user_id == user.id,
+                 Activity.deleted_at.is_(None))
          .first())
     if not a:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -1849,7 +1850,7 @@ def tool_undo_last_action(user: User = Depends(_resolve_user), db: Session = Dep
     )
     last_activity = (
         db.query(Activity)
-        .filter(Activity.user_id == user.id)
+        .filter(Activity.user_id == user.id, Activity.deleted_at.is_(None))
         .order_by(Activity.created_at.desc())
         .first()
     )
