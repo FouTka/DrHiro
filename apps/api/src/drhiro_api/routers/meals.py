@@ -466,7 +466,10 @@ def _recompute_totals(meal: Meal) -> dict:
     drift away from the sum of its items.
     """
     kcal = protein = carbs = fat = fiber = 0.0
+    sodium = 0.0
+    has_sodium = False
     estimated = False
+    sources: list[str] = []
     for i in meal.items:
         if (i.confidence if i.confidence is not None else 0.0) < 0.8:
             estimated = True
@@ -476,12 +479,24 @@ def _recompute_totals(meal: Meal) -> dict:
         carbs += n.get("carbs_g") or 0.0
         fat += n.get("fat_g") or 0.0
         fiber += n.get("fiber_g") or 0.0
+        if n.get("sodium_mg") is not None:
+            sodium += float(n.get("sodium_mg") or 0.0)
+            has_sodium = True
+        item_sources = n.get("sources")
+        if isinstance(item_sources, list):
+            for s in item_sources:
+                if s and s not in sources:
+                    sources.append(s)
+        if i.source and i.source not in sources:
+            sources.append(i.source)
     return {
         "kcal": round(kcal, 1),
         "protein_g": round(protein, 1),
         "carbs_g": round(carbs, 1),
         "fat_g": round(fat, 1),
         "fiber_g": round(fiber, 1),
+        "sodium_mg": round(sodium, 1) if has_sodium else None,
+        "sources": sources,
         "estimated": estimated,
     }
 
