@@ -65,6 +65,12 @@ def _measurements_since(db: Session, user_id: uuid.UUID, days: int) -> list[dict
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     q = db.query(Measurement).filter(
         Measurement.user_id == user_id, Measurement.start_at >= cutoff)
+    # Null-amount water/drink rows are audit artifacts, not intake. They must
+    # never contribute to any aggregate or count.
+    q = q.filter(text(
+        "(measurements.metric_type <> 'water'"
+        " OR (measurements.value_json->>'amount_ml') IS NOT NULL)"
+    ))
     if _ledger_soft_delete_available(db):
         # A soft-deleted liquid must not appear in any daily total. Expressed as
         # guarded raw SQL because the column is not ORM-mapped (a schema without
@@ -214,9 +220,11 @@ def dashboard_today(user: User = Depends(get_current_user), db: Session = Depend
         ("bpm", "heart_rate"),
     )
     water_today = sum(
-        (m["value_json"].get("amount_ml") or 0)
+        float((m.get("value_json") or {}).get("amount_ml") or 0)
         for m in measurements
-        if m["metric_type"] == MetricType.WATER and m["start_at"] >= today_start
+        if m["metric_type"] == MetricType.WATER
+        and m["start_at"] >= today_start
+        and (m.get("value_json") or {}).get("amount_ml") is not None
     )
     # Liquid breakdown by category (value_json may carry a "category" key;
     # missing -> "water" for backward compat with old rows).
@@ -243,9 +251,11 @@ def dashboard_today(user: User = Depends(get_current_user), db: Session = Depend
         if m["metric_type"] != MetricType.WATER or m["start_at"] < today_start:
             continue
         value = m.get("value_json") or {}
+        if value.get("amount_ml") is None:
+            continue
         cat = value.get("category") or "water"
         canon, legacy = liquid_map.get(cat, ("other", "non_alcoholic"))
-        ml = value.get("amount_ml", 0) or 0
+        ml = value.get("amount_ml") or 0
         liquid_today[canon] += ml
         if legacy:
             liquid_today[legacy] += ml
@@ -1315,6 +1325,8 @@ def trends_bucketed(
             .filter(Measurement.user_id == user.id,
                     Measurement.metric_type == mt,
                     Measurement.start_at >= _win_start, Measurement.start_at < _win_end))
+    if mt == MetricType.WATER:
+        rows = rows.filter(text("(measurements.value_json->>'amount_ml') IS NOT NULL"))
     if _ledger_soft_delete_available(db):
         # A soft-deleted liquid must not appear in any daily total. Expressed as
         # guarded raw SQL because the column is not ORM-mapped (a schema without
@@ -1329,6 +1341,8 @@ def trends_bucketed(
     bucket_records: list[list[dict]] = [[] for _ in range(n)]
     bucket_vals: list[list[float]] = [[] for _ in range(n)]
     for m in rows:
+        if mt == MetricType.WATER and (m.value_json or {}).get("amount_ml") is None:
+            continue
         md = getattr(m, "metadata_json", None)
         if mt == MetricType.SLEEP:
             wd = sleep_day({"start_at": m.start_at, "end_at": getattr(m, "end_at", None),
@@ -1489,6 +1503,7 @@ def liquids_bucketed(
             .filter(Measurement.user_id == user.id,
                     Measurement.metric_type == MetricType.WATER,
                     Measurement.start_at >= start_dt, Measurement.start_at < end_dt))
+    rows = rows.filter(text("(measurements.value_json->>'amount_ml') IS NOT NULL"))
     if _ledger_soft_delete_available(db):
         # A soft-deleted liquid must not appear in any daily total. Expressed as
         # guarded raw SQL because the column is not ORM-mapped (a schema without
@@ -1501,7 +1516,7 @@ def liquids_bucketed(
     canon_buckets = [dict((c, 0) for c in canon_cats) for _ in range(n)]
     for m in rows:
         vj = m.value_json or {}
-        amt = vj.get("amount_ml") or vj.get("volume_ml") or vj.get("water_ml")
+        amt = vj.get("amount_ml")
         if amt is None:
             continue
         idx, _ = bucket_of(m.start_at.astimezone(tz))
