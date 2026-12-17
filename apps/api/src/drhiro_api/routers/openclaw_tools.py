@@ -231,7 +231,11 @@ def _meal_confirmation(db: Session, user: User, meal: Meal) -> dict:
             "protein_g": n.get("protein_g"),
             "carbs_g": n.get("carbs_g"),
             "fat_g": n.get("fat_g"),
-            "nutrients": it.nutrients_json,
+            "nutrients": (
+                {k: v for k, v in it.nutrients_json.items()
+                 if k not in ("salt_g", "sugar_g")}
+                if isinstance(it.nutrients_json, dict) else it.nutrients_json
+            ),
             "resolved_food": n.get("resolved_food"),
             "unresolved": bool(
                 it.source == "unresolved"
@@ -639,8 +643,6 @@ class MealItemPatchTool(BaseModel):
     carbs_per_100g: float | None = None
     fat_per_100g: float | None = None
     fiber_per_100g: float | None = None
-    sugar_per_100g: float | None = None
-    salt_g_per_100g: float | None = None
 
 
 class UpdateMealItemTool(BaseModel):

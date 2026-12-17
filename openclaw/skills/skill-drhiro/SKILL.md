@@ -285,7 +285,7 @@ If the parser returns `kind` you did not expect for a drink, trust the parser's
 
 `update_meal_item` accepts **per-100g custom nutrition fields**:
 `kcal_per_100g`, `protein_per_100g`, `carbs_per_100g`, `fat_per_100g`,
-`fiber_per_100g`, `sugar_per_100g`, `salt_g_per_100g`.
+`fiber_per_100g`.
 
 When the user gives exact nutrition values (e.g. "100g bread = 281 kcal, fat
 11.9g, carbs 33.9g, sugar 3.3g, protein 9.5g, salt 1.3g"), call

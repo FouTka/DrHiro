@@ -94,6 +94,22 @@ def _unresolved_items(meal) -> list:
     ]
 
 
+_DROPPED_NUTRIENT_KEYS = ("salt_g", "sugar_g")
+
+
+def _public_nutrients(nutrients):
+    """Strip retired salt_g/sugar_g keys from a stored nutrient dict.
+
+    Both fields were always null in practice and are no longer part of the
+    API schema. Legacy rows may still carry the keys, so filter them on read
+    without rewriting stored history. A salt value, if ever needed, is derived
+    from sodium: salt_g = sodium_mg * 2.5 / 1000.
+    """
+    if not isinstance(nutrients, dict):
+        return nutrients
+    return {k: v for k, v in nutrients.items() if k not in _DROPPED_NUTRIENT_KEYS}
+
+
 def _meal_to_out(meal: Meal) -> MealOut:
     return MealOut(
         id=str(meal.id),
@@ -114,7 +130,7 @@ def _meal_to_out(meal: Meal) -> MealOut:
                 "quantity": i.quantity,
                 "unit": i.unit,
                 "grams": i.grams,
-                "nutrients_json": i.nutrients_json,
+                "nutrients_json": _public_nutrients(i.nutrients_json),
                 "source": i.source,
                 "confidence": i.confidence,
                 "user_corrected": i.user_corrected,
@@ -849,8 +865,6 @@ class MealItemPatch(BaseModel):
     carbs_per_100g: float | None = None
     fat_per_100g: float | None = None
     fiber_per_100g: float | None = None
-    sugar_per_100g: float | None = None
-    salt_g_per_100g: float | None = None
 
 
 @router.patch("/{meal_id}/items/{item_id}", response_model=MealOut)
@@ -884,8 +898,7 @@ def patch_meal_item(meal_id: str, item_id: str, req: MealItemPatch, user: User =
     custom_nutrients = {
         name: getattr(req, name)
         for name in ("kcal_per_100g", "protein_per_100g", "carbs_per_100g",
-                     "fat_per_100g", "fiber_per_100g", "sugar_per_100g",
-                     "salt_g_per_100g")
+                     "fat_per_100g", "fiber_per_100g")
         if getattr(req, name) is not None
     }
     if custom_nutrients:
@@ -897,8 +910,6 @@ def patch_meal_item(meal_id: str, item_id: str, req: MealItemPatch, user: User =
             "carbs_g": custom_nutrients["carbs_per_100g"] * factor if "carbs_per_100g" in custom_nutrients else None,
             "fat_g": custom_nutrients["fat_per_100g"] * factor if "fat_per_100g" in custom_nutrients else None,
             "fiber_g": custom_nutrients["fiber_per_100g"] * factor if "fiber_per_100g" in custom_nutrients else None,
-            "sugar_g": custom_nutrients["sugar_per_100g"] * factor if "sugar_per_100g" in custom_nutrients else None,
-            "salt_g": custom_nutrients["salt_g_per_100g"] * factor if "salt_g_per_100g" in custom_nutrients else None,
             "sources": ["user-provided-per-100g"],
         }
         item.nutrients_json = n
