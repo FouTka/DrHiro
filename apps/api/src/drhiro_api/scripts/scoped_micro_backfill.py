@@ -68,6 +68,9 @@ MAPPING: dict[str, tuple[str, str | None]] = {
     "beer (lager, 500 ml)": ("fdc", "2710616"),
     "lager 500ml": ("fdc", "2710616"),
     "Gavrilovic tea pate": ("fdc", "2023782"),
+    # The item itself names the stand-in; earlier passes already use this
+    # entry for the same annotation, so keep it consistent.
+    "burek sa sirom (stand-in: BEEF BUREK PIE entry)": ("local", "f45428d0-c7bd-46d0-9438-bf24371f0a1c"),
     "Beeren Muesli": ("fdc", "1142666"),
     "Yoghurt, Vindija (photo label)": ("fdc", "1852472"),
 }
