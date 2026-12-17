@@ -52,7 +52,11 @@ def _shape(result, codes, source="all"):
         out_nutrients.append({"code": n["code"], "label": c.label_en if c else n["code"],
                               "label_hr": c.label_hr if c else n["code"], "unit": c.unit if c else None,
                               "group": c.group if c else None, "ref": n["ref"]["value"], "ref_kind": n["ref"]["kind"],
-                              "ul": n["ref"]["ul"], "ul_scope": n["ref"]["ul_scope"], "days": days, "summary": summary})
+                              "ul": n["ref"]["ul"], "ul_scope": n["ref"]["ul_scope"], "days": days, "summary": summary,
+                              # Sparse / lower-bound-only nutrients: explicit signal,
+                              # real values are never suppressed.
+                              "sparse": bool(c is not None and c.sparse),
+                              "data_quality": "sparse_lower_bound" if (c is not None and c.sparse) else None})
     return {"view": None, "start": result["start"], "end": result["end"], "tz": result["tz"],
             "dri_version": result["dri_version"], "reference_profile": result["reference_profile"],
             "days": result["days"], "nutrients": out_nutrients, "unknowns": result["unknowns"],
@@ -103,5 +107,6 @@ def day(date: date = Query(...), user: User = Depends(get_current_user), db: Ses
 @router.get("/nutrients")
 def nutrients(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from drhiro_nutrition.micros import NUTRIENT_CATALOGUE
-    return {"codes": [{"code": c.code, "label_en": c.label_en, "label_hr": c.label_hr, "unit": c.unit, "group": c.group}
+    return {"codes": [{"code": c.code, "label_en": c.label_en, "label_hr": c.label_hr, "unit": c.unit, "group": c.group,
+                              "sparse": c.sparse}
                       for c in NUTRIENT_CATALOGUE], "count": len(NUTRIENT_CATALOGUE)}

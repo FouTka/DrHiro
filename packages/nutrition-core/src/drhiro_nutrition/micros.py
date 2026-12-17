@@ -14,6 +14,12 @@ class NutrientDef:
     fdc_ids: tuple[int, ...]
     fdc_unit: str
     off_key: str | None
+    # Sparse / lower-bound-only nutrients (iodine, chromium, molybdenum,
+    # biotin): the catalogue rarely carries them, so a zero must not render
+    # as a false deficiency. Surfaced as sparse=true /
+    # data_quality='sparse_lower_bound' in /intake responses; real values
+    # are still shown and never suppressed.
+    sparse: bool = False
 
 NUTRIENT_CATALOGUE: tuple[NutrientDef, ...] = (
     NutrientDef("vitamin_a",   "Vitamin A (RAE)", "Vitamin A (RAE)", "mcg", "vitamin",  (1106,), "mcg", "vitamin-a"),
@@ -26,7 +32,7 @@ NUTRIENT_CATALOGUE: tuple[NutrientDef, ...] = (
     NutrientDef("niacin",      "B3 Niacin", "B3 Niacin",            "mg",  "vitamin",  (1167,), "mg",  "vitamin-pp"),
     NutrientDef("pantothenic", "B5 Pantothenic acid", "B5 Pantotenska kis.", "mg", "vitamin", (1170,), "mg", "pantothenic-acid"),
     NutrientDef("vitamin_b6",  "B6", "B6",                          "mg",  "vitamin",  (1175,), "mg",  "vitamin-b6"),
-    NutrientDef("biotin",      "B7 Biotin", "B7 Biotin",            "mcg", "vitamin",  (1176,), "mcg", "biotin"),
+    NutrientDef("biotin",      "B7 Biotin", "B7 Biotin",            "mcg", "vitamin",  (1176,), "mcg", "biotin", True),
     NutrientDef("folate",      "B9 Folate (DFE)", "B9 Folat (DFE)", "mcg", "vitamin",  (1190, 1177), "mcg", "vitamin-b9"),
     NutrientDef("vitamin_b12", "B12", "B12",                        "mcg", "vitamin",  (1178,), "mcg", "vitamin-b12"),
     NutrientDef("choline",     "Choline", "Kolin",                  "mg",  "vitamin",  (1180,), "mg",  "choline"),
@@ -40,9 +46,9 @@ NUTRIENT_CATALOGUE: tuple[NutrientDef, ...] = (
     NutrientDef("copper",      "Copper", "Bakar",                   "mcg", "trace",    (1098,), "mg",  "copper"),
     NutrientDef("manganese",   "Manganese", "Mangan",               "mg",  "trace",    (1101,), "mg",  "manganese"),
     NutrientDef("selenium",    "Selenium", "Selen",                 "mcg", "trace",    (1103,), "mcg", "selenium"),
-    NutrientDef("iodine",      "Iodine", "Jod",                     "mcg", "trace",    (1100,), "mcg", "iodine"),
-    NutrientDef("chromium",    "Chromium", "Krom",                  "mcg", "trace",    (1096,), "mcg", "chromium"),
-    NutrientDef("molybdenum",  "Molybdenum", "Molibden",            "mcg", "trace",    (1102,), "mcg", "molybdenum"),
+    NutrientDef("iodine",      "Iodine", "Jod",                     "mcg", "trace",    (1100,), "mcg", "iodine", True),
+    NutrientDef("chromium",    "Chromium", "Krom",                  "mcg", "trace",    (1096,), "mcg", "chromium", True),
+    NutrientDef("molybdenum",  "Molybdenum", "Molibden",            "mcg", "trace",    (1102,), "mcg", "molybdenum", True),
     NutrientDef("epa_dha",     "Omega-3 EPA+DHA", "Omega-3 EPA+DHA", "mg", "fatty_acid", (1278, 1272), "g", None),
     NutrientDef("ala",         "Omega-3 ALA", "Omega-3 ALA",        "g",   "fatty_acid", (1404, 1270), "g", "alpha-linolenic-acid"),
 )
