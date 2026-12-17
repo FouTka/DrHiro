@@ -98,6 +98,7 @@ class Activity(Base, TimestampMixin):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     calories_burned: Mapped[float] = mapped_column(nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     user: Mapped["User"] = relationship()
 
@@ -122,6 +123,7 @@ class Measurement(Base, TimestampMixin):
     recording_method: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
     confidence: Mapped[float | None] = mapped_column(nullable=True)
     metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class DailyAggregate(Base, TimestampMixin):

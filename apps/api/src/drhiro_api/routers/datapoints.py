@@ -101,7 +101,11 @@ def _get_measurement(db: Session, user: User, mid: str) -> Measurement:
         raise HTTPException(status_code=404, detail="Measurement not found.")
     m = (
         db.query(Measurement)
-        .filter(Measurement.id == mid_uuid, Measurement.user_id == user.id)
+        .filter(
+            Measurement.id == mid_uuid,
+            Measurement.user_id == user.id,
+            Measurement.deleted_at.is_(None),
+        )
         .first()
     )
     if not m:
@@ -158,7 +162,10 @@ def list_data_points(
     db: Session = Depends(get_db),
 ):
     """Find measurements. Filter by metric_type and/or time window."""
-    q = db.query(Measurement).filter(Measurement.user_id == user.id)
+    q = db.query(Measurement).filter(
+        Measurement.user_id == user.id,
+        Measurement.deleted_at.is_(None),
+    )
     if metric_type:
         q = q.filter(Measurement.metric_type == metric_type.strip().lower())
     if from_:
@@ -227,7 +234,11 @@ def update_activity(
         raise HTTPException(status_code=404, detail="Activity not found.")
     a = (
         db.query(Activity)
-        .filter(Activity.id == aid_uuid, Activity.user_id == user.id)
+        .filter(
+            Activity.id == aid_uuid,
+            Activity.user_id == user.id,
+            Activity.deleted_at.is_(None),
+        )
         .first()
     )
     if not a:
