@@ -19,6 +19,30 @@ from drhiro_api.models import Measurement
 WEIGHT_JUMP_THRESHOLD = 0.05
 WEIGHT_JUMP_WINDOW = timedelta(days=7)
 WEIGHT_JUMP_FLAG = "weight_jump_gt_5pct_7d"
+IMPLAUSIBLE_WEIGHT_FLAG = "implausible_weight"
+WEIGHT_MIN_KG = 0.0
+WEIGHT_MAX_KG = 400.0
+
+
+def weight_is_plausible(weight_kg: float | None) -> bool:
+    """True when the weight is a physically possible body weight in kg."""
+    if weight_kg is None:
+        return False
+    try:
+        w = float(weight_kg)
+    except (TypeError, ValueError):
+        return False
+    return WEIGHT_MIN_KG < w <= WEIGHT_MAX_KG
+
+
+def apply_implausible_weight_flag(weight_kg: float | None, metadata: dict | None = None) -> dict | None:
+    """Flag weight rows <= 0 or > 400 kg. The row is kept, never dropped."""
+    md = dict(metadata) if isinstance(metadata, dict) else {}
+    if weight_kg is None or weight_is_plausible(weight_kg):
+        return md or metadata
+    md["quality_flag"] = IMPLAUSIBLE_WEIGHT_FLAG
+    md["quality_detail"] = {"weight_kg": weight_kg, "bounds_kg": [WEIGHT_MIN_KG, WEIGHT_MAX_KG]}
+    return md
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -48,7 +72,7 @@ def apply_weight_jump_flag(
     same user. Never raises and never mutates the measurement value.
     """
     md = dict(metadata) if isinstance(metadata, dict) else {}
-    if weight_kg is None:
+    if weight_kg is None or not weight_is_plausible(weight_kg):
         return md or metadata
     try:
         start_utc = _as_utc(start_at)
@@ -59,13 +83,22 @@ def apply_weight_jump_flag(
         )
         if _soft_delete_filter_available(db):
             q = q.filter(text("measurements.deleted_at IS NULL"))
-        prior = q.order_by(Measurement.start_at.desc()).first()
-        if prior is None:
+        # Walk back to the latest PLAUSIBLE prior weight. An implausible row
+        # (<=0 or >400kg) must not become the baseline, otherwise the next
+        # normal reading would be falsely flagged as a jump.
+        prior = None
+        prior_weight = None
+        for cand in q.order_by(Measurement.start_at.desc()).limit(50).all():
+            cw = (cand.value_json or {}).get("weight_kg")
+            if not weight_is_plausible(cw):
+                continue
+            if (cand.metadata_json or {}).get("quality_flag") == IMPLAUSIBLE_WEIGHT_FLAG:
+                continue
+            prior = cand
+            prior_weight = float(cw)  # type: ignore[arg-type]
+            break
+        if prior is None or prior_weight is None:
             return md or metadata
-        prior_weight = (prior.value_json or {}).get("weight_kg")
-        if prior_weight is None or float(prior_weight) <= 0:
-            return md or metadata
-        prior_weight = float(prior_weight)
         gap = start_utc - _as_utc(prior.start_at)
         if gap >= WEIGHT_JUMP_WINDOW:
             return md or metadata

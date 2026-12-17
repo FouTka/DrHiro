@@ -451,8 +451,15 @@ async def import_xiaomi_csv(
             detail=f"No valid data rows found in {file.filename}. Check the file format.",
         )
 
+    from drhiro_api.services.weight_quality import (
+        apply_implausible_weight_flag,
+        apply_weight_jump_flag,
+    )
+
     accepted = duplicates = rejected_count = 0
     rejected: list[dict] = []
+    weight_rows: list[dict] = []
+    deferred_weight_ids: set[str] = set()
 
     for record in parsed_rows:
         for metric_key, meas in record["measurements"].items():
@@ -469,8 +476,23 @@ async def import_xiaomi_csv(
                     .first()
                 )
 
-                if existing:
+                if existing or source_record_id in deferred_weight_ids:
                     duplicates += 1
+                    continue
+
+                if str(meas["metric_type"]) == str(MetricType.WEIGHT):
+                    # Deferred so the whole weight batch can be processed
+                    # chronologically (including earlier rows in this import).
+                    weight_rows.append({
+                        "start_at": record["start_at"],
+                        "end_at": record["end_at"],
+                        "value_json": meas["value_json"],
+                        "unit": meas.get("unit"),
+                        "source_record_id": source_record_id,
+                        "recording_method": meas.get("recording_method", "automatic"),
+                    })
+                    deferred_weight_ids.add(source_record_id)
+                    accepted += 1
                     continue
 
                 m = Measurement(
@@ -492,6 +514,36 @@ async def import_xiaomi_csv(
             except Exception as e:
                 rejected_count += 1
                 rejected.append({"source_record_id": source_record_id, "reason": str(e)})
+
+    # Weight rows: chronological order, compare each row to the latest prior
+    # plausible weight (freshly flushed rows from this batch are visible).
+    weight_rows.sort(key=lambda r: r["start_at"])
+    for wr in weight_rows:
+        try:
+            w = (wr["value_json"] or {}).get("weight_kg")
+            md = {"import_file": file.filename, "data_type": data_type}
+            md = apply_implausible_weight_flag(w, md)
+            md = apply_weight_jump_flag(db, user.id, wr["start_at"], w, md)
+            m = Measurement(
+                user_id=user.id,
+                metric_type=MetricType.WEIGHT,
+                start_at=wr["start_at"],
+                end_at=wr["end_at"],
+                value_json=wr["value_json"],
+                unit=wr["unit"],
+                source_provider=f"xiaomi_{data_type.lower()}",
+                source_record_id=wr["source_record_id"],
+                source_device_id="xiaomi-csv-import",
+                recording_method=wr["recording_method"],
+                confidence=0.9,
+                metadata_json=md,
+            )
+            db.add(m)
+            db.flush()
+        except Exception as e:
+            accepted -= 1
+            rejected_count += 1
+            rejected.append({"source_record_id": wr["source_record_id"], "reason": str(e)})
 
     if accepted:
         audit(db, "user", str(user.id), user.id, "import.xiaomi_csv",
