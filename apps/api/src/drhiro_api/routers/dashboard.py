@@ -1240,6 +1240,76 @@ def trends_bucketed(
         return {"granularity": granularity, "metric": metric, "period_label": period_label,
                 "period_key": period_key, "points": points}
 
+    # ---- balance_kcal: daily energy balance (intake - burned) per bucket ----
+    # Same definition as /energy-balance: burned = BMR + walking (tracker active
+    # calories, else steps*0.04) + sport (manual activities). A bucket that holds
+    # no day with any recorded intake/activity stays null — an empty day is not a
+    # deficit, and future days never count.
+    if metric in ("balance_kcal", "balance"):
+        bmr = user.basal_metabolism_kcal or 0.0
+        today_nd = nutrition_date(datetime.now(timezone.utc), tz)
+        last_day = min(end - timedelta(days=1), today_nd)
+        if last_day < start:
+            return {"granularity": granularity, "metric": metric, "period_label": period_label,
+                    "period_key": period_key,
+                    "points": [{"date": day_at(i).isoformat(), "value": None, "label": ""}
+                               for i in range(n)]}
+        meals = (db.query(Meal)
+                 .filter(Meal.user_id == user.id, Meal.eaten_at >= start_dt, Meal.eaten_at < end_dt,
+                         Meal.status != "deleted")
+                 .all())
+        intake: dict[date_type, float] = {}
+        for m in meals:
+            dd = nutrition_date(m.eaten_at.astimezone(tz), tz)
+            intake[dd] = intake.get(dd, 0.0) + float((m.totals_json or {}).get("kcal") or 0)
+        sport_rows = (db.query(Activity)
+                      .filter(Activity.user_id == user.id,
+                              Activity.activity_date >= start, Activity.activity_date <= last_day,
+                              Activity.deleted_at.is_(None))
+                      .all())
+        sport: dict[date_type, float] = {}
+        for a in sport_rows:
+            sport[a.activity_date] = sport.get(a.activity_date, 0.0) + float(a.calories_burned or 0)
+        meas = (db.query(Measurement)
+                .filter(Measurement.user_id == user.id,
+                        Measurement.start_at >= cal_start_dt, Measurement.start_at < cal_end_dt))
+        if _ledger_soft_delete_available(db):
+            meas = meas.filter(text("measurements.deleted_at IS NULL"))
+        active: dict[date_type, float] = {}
+        steps_by_day: dict[date_type, float] = {}
+        active_avail = False
+        for m in meas.all():
+            day = local_calendar_date(m.start_at, tz)
+            if m.metric_type == MetricType.ACTIVE_CALORIES:
+                active[day] = active.get(day, 0.0) + float((m.value_json or {}).get("value")
+                                                           or (m.value_json or {}).get("count") or 0)
+                active_avail = True
+            elif m.metric_type == MetricType.STEPS:
+                steps_by_day[day] = steps_by_day.get(day, 0.0) + float(
+                    (m.value_json or {}).get("count") or (m.value_json or {}).get("value")
+                    or (m.value_json or {}).get("steps") or 0)
+        acc: list[list[float]] = [[] for _ in range(n)]
+        dcur = start
+        while dcur <= last_day:
+            steps = steps_by_day.get(dcur, 0.0)
+            walking = active.get(dcur, 0.0) if active_avail else (steps * 0.04)
+            has_data = (dcur in intake) or (dcur in sport) or (dcur in active) or steps > 0
+            if has_data:
+                idx, _ = bucket_of_cal(dcur)
+                if idx is not None:
+                    burned = bmr + walking + sport.get(dcur, 0.0)
+                    acc[idx].append(intake.get(dcur, 0.0) - burned)
+            dcur += timedelta(days=1)
+        points = []
+        for i in range(n):
+            d = day_at(i)
+            lab = bucket_of(datetime.combine(d, datetime.min.time(), tzinfo=tz) + timedelta(hours=h))[1]
+            pts = acc[i]
+            points.append({"date": d.isoformat(), "label": lab,
+                           "value": round(sum(pts), 1) if pts else None})
+        return {"granularity": granularity, "metric": metric, "period_label": period_label,
+                "period_key": period_key, "points": points}
+
     # ---- blood pressure: mean of the readings inside each bucket ----
     # The Blood-pressure tile's `trendKey` is `blood_pressure_systolic`, but this
     # endpoint never served it, so the BP popup chart returned 400

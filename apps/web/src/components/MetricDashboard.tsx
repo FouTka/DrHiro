@@ -111,7 +111,7 @@ export default function MetricDashboard({ config, onClose, balanceContext = fals
   useEffect(() => {
     setLoading(true)
     const gran = tf === 'D' ? 'day' : tf === 'W' ? 'week' : 'month'
-    const metric = isCalories ? 'calories' : config.trendKey
+    const metric = config.key === 'balance' ? 'balance_kcal' : isCalories ? 'calories' : config.trendKey
     const jobs: Promise<any>[] = []
     if (isLiquid) {
       jobs.push(authClient.api(`/trends/liquids?granularity=${gran}&offset=${offset}`).catch(() => null))
@@ -362,7 +362,7 @@ function CalorieDashboard({ bucketed, macroBuckets, nutrition, goal, requestedGr
   const present = points.filter((p) => p.value != null)
   const total = present.reduce((s, p) => s + (p.value ?? 0), 0)
   const avg = present.length ? total / present.length : null
-  const goalLine = granularity === 'month' ? null : (goal ?? 2200)
+  const goalLine = balanceContext || granularity === 'month' ? null : (goal ?? 2200)
 
   // Macro distribution shares the calorie chart's window: it is built from the
   // bucketed macros series (same granularity/offset), using the bucket labels as
@@ -411,11 +411,12 @@ function CalorieDashboard({ bucketed, macroBuckets, nutrition, goal, requestedGr
             ? `${todayIntake - (goal ?? 2200) > 0 ? '+' : ''}${Math.round(todayIntake - (goal ?? 2200)).toLocaleString()}`
             : '—'} warn={goalLine != null && todayIntake != null && todayIntake > (goal ?? 2200)} />
         </div>
-        <LineChart series={[{ data: points.map((p) => p.value), color: 'var(--color-chart-secondary)', label: 'Intake' }]}
+        <LineChart series={[{ data: points.map((p) => p.value), color: 'var(--color-chart-secondary)', label: balanceContext ? 'Balance' : 'Intake' }]}
           labels={points.map((p) => p.label)} goal={goalLine} goalLabel={goalLine ? `Goal ${Math.round(goalLine).toLocaleString()}` : null}
-          avg={avg} fmtY={(v) => v >= 10000 ? `${(v / 1000).toFixed(0)}k` : String(Math.round(v))} unit="kcal" />
+          avg={avg} fmtY={(v) => Math.abs(v) >= 10000 ? `${(v / 1000).toFixed(0)}k` : String(Math.round(v))} unit="kcal" />
       </div>
 
+      {!balanceContext && (
       <div className="chart-card">
         <div className="cs-label macro-title">{macroTitle}</div>
         <div className="legend">
@@ -444,6 +445,7 @@ function CalorieDashboard({ bucketed, macroBuckets, nutrition, goal, requestedGr
         )}
         {mbPoints.length === 0 && <div className="empty">No meal data yet for macro distribution.</div>}
       </div>
+      )}
     </>
   )
 }
@@ -523,9 +525,11 @@ function LineChart({ series, labels, goal, goalLabel, avg, fmtY, unit }: {
   const iw = W - P.l - P.r, ih = H - P.t - P.b
   const all = series.flatMap((s) => s.data.filter((v): v is number => v != null))
   const dataMax = Math.max(...all, 1)
+  // Balance series run negative; keep the classic 0-based axis when they don't.
+  const dataMin = Math.min(...all, 0)
   // Snap the y-axis to a "nice" step (1, 2, 2.5, 5, 10 × 10^n) so gridlines
   // sit on round numbers (1000, 2000, 2500, …) instead of raw maxima.
-  const rough = dataMax / 4
+  const rough = (dataMax - dataMin) / 4
   const mult = Math.pow(10, Math.floor(Math.log10(Math.max(rough, 1e-9))))
   const norm = rough / mult  // 1..10
   let step: number
@@ -536,15 +540,17 @@ function LineChart({ series, labels, goal, goalLabel, avg, fmtY, unit }: {
   else step = 10
   step *= mult
   const max = Math.ceil(dataMax / step) * step
+  const min = dataMin < 0 ? Math.floor(dataMin / step) * step : 0
+  const span = (max - min) || 1
   const n = Math.max(...series.map((s) => s.data.length), 1)
   const X = (i: number) => P.l + (n === 1 ? iw / 2 : (i / (n - 1)) * iw)
-  const Y = (v: number) => P.t + ih - (v / max) * ih
+  const Y = (v: number) => P.t + ih - ((v - min) / span) * ih
   const tc = 'var(--color-text-muted)', bc = 'var(--color-border)', sc = 'var(--color-surface-subtle)'
   const surface = 'var(--color-surface)'
 
   // major gridlines every `step` (plus the zero baseline)
   const ticks: number[] = []
-  for (let v = 0; v <= max; v += step) ticks.push(v)
+  for (let v = min; v <= max + 1e-9; v += step) ticks.push(Math.round(v * 1e6) / 1e6)
 
   // thin x labels: max ~64px/label, always show first + last
   const showLabel = (i: number) => {
