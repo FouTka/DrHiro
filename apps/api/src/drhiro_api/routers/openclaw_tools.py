@@ -633,6 +633,7 @@ class MealItemPatchTool(BaseModel):
     quantity: float | None = None
     unit: str | None = None
     grams: float | None = None
+    volume_ml: float | None = None
     # Explicit food re-pointing: same identifier shape search_food returns
     # ("external_id"); "food_catalog_item_id" accepted as alias so a search
     # result can be piped straight in. Forwarded to meals.MealItemPatch,

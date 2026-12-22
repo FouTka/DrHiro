@@ -866,6 +866,9 @@ class MealItemPatch(BaseModel):
     quantity: float | None = None
     unit: str | None = None
     grams: float | None = None
+    # Correcting a drink's portion: a glass of wine 250 ml -> 150 ml. Without this
+    # the field could not be patched at all and the agent hunted endpoints for it.
+    volume_ml: float | None = None
     # Explicit food re-pointing: same identifier shape GET /meals/foods/search
     # returns ("external_id"); "food_catalog_item_id" accepted as alias so a UI
     # can pipe search results straight in.
@@ -904,6 +907,8 @@ def patch_meal_item(meal_id: str, item_id: str, req: MealItemPatch, user: User =
         item.unit = req.unit
     if req.grams is not None:
         item.grams = req.grams
+    if req.volume_ml is not None:
+        item.volume_ml = req.volume_ml
     # Custom nutrition override: if the user supplied any *_per_100g value,
     # write nutrients_json DIRECTLY from those values (scaled by grams/100),
     # skipping catalog resolution entirely. This lets the agent store exact

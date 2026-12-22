@@ -31,7 +31,7 @@ optional; all other args are required.
 - `get_my_today_summary` {telegram_id}
 - `create_meal_from_text` {telegram_id, text, meal_type?, eaten_at?}
 - `get_pending_meal` {telegram_id, meal_id} · `confirm_meal` {telegram_id, meal_id}
-- `update_meal_item` {telegram_id, meal_id, item_id, display_name?, grams?, unit?, quantity?}
+- `update_meal_item` {telegram_id, meal_id, item_id, display_name?, grams?, volume_ml?, unit?, quantity?}
 - `update_meal` {telegram_id, meal_id, eaten_at?, meal_type?} · `delete_meal` {telegram_id, meal_id, reason?}
 - `search_food` {telegram_id, query, limit?, online?} — `online:true` = ONE DuckDuckGo page lookup (≤20 s, reads kcal/100 g + per-portion + `unit_label`) for unlisted/branded items · `list_my_meals` {telegram_id, date?, meal_type?}
 - `log_activity` {telegram_id, title, calories_burned, activity_date?, description?} · `list_activities` {telegram_id, date?} · `delete_activity` {telegram_id, activity_id}
@@ -79,6 +79,9 @@ Script vs. tool field-name traps: `references/tool-contract-full.md`.
 12. Unlisted/branded food: ONE local `search_food`, then at most ONE
     `search_food("<item> nutrition per 100g", online:true)`. Never `web_fetch` /
     `web_search`, never repeat the lookup; timeout/wrong brand → estimate + ask.
+13. NEVER curl/read `openapi.json` or otherwise hunt the API for a field. A field
+    not on the tool card is an API GAP: try at most 1–2 calls, then STOP and
+    report the missing field to the user.
 
 ## Other drHiro areas
 
