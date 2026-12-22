@@ -2083,6 +2083,10 @@ def tool_issue_web_login_link(
 class SearchFoodTool(BaseModel):
     query: str
     limit: int = 5
+    # Explicit opt-in for the (slow, ~10-20 s) DuckDuckGo page lookup. The skill
+    # does one fast local search_food, then ONE follow-up with online=True when
+    # the candidates are weak / wrong brand.
+    online: bool = False
 
 
 @router.post("/search_food", response_model=ToolResponse)
@@ -2091,7 +2095,9 @@ def tool_search_food(req: SearchFoodTool, user: User = Depends(_resolve_user), d
 
     Local database resolution first; if it is thin/absent, falls back to a live
     USDA FoodData Central lookup (USDA_API_KEY env var) so the agent can verify
-    a parser match against real online values.
+    a parser match against real online values. The DuckDuckGo page lookup runs
+    only when explicitly requested (``online=True``) or when local+USDA found
+    nothing at all.
     """
     import os as _os
     from drhiro_api.food_search import resolve_food, nutrient_map
@@ -2133,8 +2139,11 @@ def tool_search_food(req: SearchFoodTool, user: User = Depends(_resolve_user), d
             candidates.append({k: v for k, v in c.items()
                                if k not in ("brand_owner", "data_type")})
             seen.add(key)
-    # DuckDuckGo web fallback only when nothing credible found yet.
-    if not candidates and not result.ambiguous:
+    # DuckDuckGo page lookup (slow — 10-20 s, hard-capped server-side): on an
+    # explicit online=True request, or automatically when local+USDA found
+    # nothing at all. Weak-but-nonempty local candidates do NOT trigger it —
+    # the skill asks for it explicitly with a follow-up call.
+    if req.online or (not candidates and not result.ambiguous):
         ddg = _ddg_online_candidates(req.query, req.limit)
         for c in ddg:
             key = c["display_name"].lower()
@@ -2189,36 +2198,37 @@ def _usda_online_candidates(query: str, limit: int):
         })
     return out
 
-def _ddg_online_candidates(query: str, limit: int):
-    """DuckDuckGo nutrition fallback via the VPS ddg_http service.
+_DDG_LOOKUP_BUDGET_S = 20.0
 
-    A bare food name often returns no parseable nutrition, so if the first
-    query yields nothing we retry once with 'nutrition per 100g' appended.
+
+def _ddg_online_candidates(query: str, limit: int):
+    """DuckDuckGo page lookup via the VPS ddg_http service (budget: 20 s).
+
+    The service searches DDG, opens the TOP result and parses the real values
+    from that page: kcal per 100 g AND kcal per serving (with a human-readable
+    ``unit_label``) plus the main macros. The whole lookup is hard-capped at
+    20 s server-side; a timeout or error fails open (empty list) so the caller
+    keeps its local/USDA candidates.
     """
     import json as _j
     import re as _re
     import urllib.request as _ur
 
-    def _fetch(q):
-        try:
-            body = _ur.urlopen(
-                _ur.Request(
-                    "http://172.20.0.1:8098/lookup",
-                    data=_j.dumps({"query": q}).encode(),
-                    headers={"Content-Type": "application/json"},
-                ),
-                timeout=75,
-            ).read()
-            return _j.loads(body or b"{}")
-        except Exception:
-            return {}
-
-    data = _fetch(query)
-    if not data.get("candidates"):
-        data = _fetch(query + " nutrition per 100g")
+    try:
+        body = _ur.urlopen(
+            _ur.Request(
+                "http://172.20.0.1:8098/lookup",
+                data=_j.dumps({"query": query, "budget_s": _DDG_LOOKUP_BUDGET_S}).encode(),
+                headers={"Content-Type": "application/json"},
+            ),
+            timeout=_DDG_LOOKUP_BUDGET_S + 3,
+        ).read()
+        data = _j.loads(body or b"{}")
+    except Exception:
+        return []
     out = []
     for c in (data.get("candidates") or [])[:limit]:
-        if c.get("kcal_per_100g") is None and c.get("protein_g_per_100g") is None:
+        if c.get("kcal_per_100g") is None and c.get("kcal_per_serving") is None:
             continue
         slug = _re.sub(r"[^a-z0-9]+", "-", (c.get("display_name") or query).lower().strip())[:60]
         out.append({
@@ -2230,6 +2240,10 @@ def _ddg_online_candidates(query: str, limit: int):
             "fat_g_per_100g": c.get("fat_g_per_100g"),
             "fiber_g_per_100g": None,
             "sodium_mg_per_100g": None,
+            "kcal_per_serving": c.get("kcal_per_serving"),
+            "serving_label": c.get("serving_label"),
+            "unit_label": c.get("unit_label"),
+            "source_url": c.get("source_url"),
             "source": "duckduckgo",
         })
     return out
