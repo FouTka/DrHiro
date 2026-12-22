@@ -63,10 +63,14 @@ def _fdc_search(query, fetcher=None, sleep=time.sleep, page_size=10):
     try:
         r = httpx.get("https://api.nal.usda.gov/fdc/v1/foods/search",
                       params={"query": query, "pageSize": page_size,
-                              "dataType": ["Foundation", "SR Legacy", "Survey (FNDDS)"],
                               **({"api_key": key} if key else {})}, timeout=30)
         if r.status_code != 200:
             return []
+        # NOTE: do not send `dataType` as a list here. The FDC search endpoint
+        # rejects the repeated-param encoding with HTTP 400 (and returns 0 hits
+        # when it is URL-encoded as one value), which silently disabled the
+        # live-FDC rung of the provenance chain. Omitting it searches all
+        # data types; the matcher scores candidates and applies the kcal gate.
         out = [{"fdc_id": int(f["fdcId"]), "description": f.get("description", "")}
                for f in r.json().get("foods", []) if f.get("fdcId") and f.get("description")]
         sleep(1)

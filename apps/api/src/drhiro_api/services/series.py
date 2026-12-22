@@ -487,6 +487,7 @@ def _liquids_series(db, user, tz, key, days, start, end) -> list[DayValue]:
          .filter(Measurement.user_id == user.id,
                  Measurement.metric_type == MetricType.WATER,
                  Measurement.start_at >= start_dt, Measurement.start_at < end_dt))
+    q = q.filter(text("(measurements.value_json->>'amount_ml') IS NOT NULL"))
     q = _guard_soft_deleted(q, db)
     rows = q.order_by(Measurement.start_at.asc()).all()
 
@@ -497,7 +498,7 @@ def _liquids_series(db, user, tz, key, days, start, end) -> list[DayValue]:
     for m in rows:
         day = nutrition_date(m.start_at, tz)
         vj = m.value_json or {}
-        amount = vj.get("amount_ml") or vj.get("volume_ml") or vj.get("water_ml")
+        amount = vj.get("amount_ml")
         if amount is None:
             continue
         amount = float(amount)
@@ -571,7 +572,8 @@ def _nutrition_series(db, user, tz, key, days, start, end) -> list[DayValue]:
 def _activity_series(db, user, days, start, end) -> list[DayValue]:
     rows = (db.query(Activity)
             .filter(Activity.user_id == user.id,
-                    Activity.activity_date >= start, Activity.activity_date <= end)
+                    Activity.activity_date >= start, Activity.activity_date <= end,
+                    Activity.deleted_at.is_(None))
             .all())
     by_day: dict[date, float] = {}
     n_by_day: dict[date, int] = {}

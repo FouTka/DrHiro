@@ -139,3 +139,36 @@ def test_update_meal_item_patches_a_confirmed_meal_and_rewrites_totals(client, d
     parent = db.query(Meal).filter(Meal.id == meal.id).first()
     assert parent.status == "confirmed"
     assert round(parent.totals_json["kcal"], 1) == 799.5
+
+
+def test_update_meal_item_patches_volume_ml_for_a_drink(client, db):
+    """A drink's portion lives in volume_ml; the patch schema must carry it.
+
+    Without the field the agent could fix the name/grams but not the volume and
+    went hunting the API for another endpoint.
+    """
+    user = make_user(db, "VolumeEditor", telegram_id="4406")
+    meal, items = _meal(
+        db, user,
+        eaten_at=datetime(2026, 10, 27, 22, 44, tzinfo=timezone.utc),
+        meal_type="breakfast",
+        items=(("Espresso 60 ml + 1 tbsp whole milk", 75.0, 14.5),),
+    )
+    items[0].volume_ml = 250.0
+    db.commit()
+
+    r = client.post(
+        "/api/v1/tools/update_meal_item",
+        json={"meal_id": str(meal.id), "item_id": str(items[0].id),
+              "patch": {"volume_ml": 75, "kcal_per_100g": 19.33}},
+        headers=tool_headers("4406"),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+
+    db.expire_all()
+    patched = db.query(MealItem).filter(MealItem.id == items[0].id).first()
+    assert patched.volume_ml == 75.0
+    # kcal re-scaled to the 75 g serving from the provided per-100g value
+    assert round(patched.nutrients_json["kcal"], 2) == round(19.33 * 0.75, 2)
+

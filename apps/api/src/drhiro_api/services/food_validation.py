@@ -103,6 +103,7 @@ def validate_parsed_meal(
         raw = chat_complete_sync(
             [{"role": "user", "content": prompt}],
             temperature=0.1,
+            utility=True,
         )
         data = json.loads(raw)
         return ValidationResult(**data)

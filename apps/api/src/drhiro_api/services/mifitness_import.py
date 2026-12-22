@@ -401,6 +401,7 @@ def run_import(
 
     # ── raw sample stream ────────────────────────────────────────────────────
     pending: list[dict] = []
+    weight_pending: list[dict] = []
 
     def _flush_samples():
         if not pending or dry_run:
@@ -444,31 +445,52 @@ def run_import(
         seen_sample_ids.add(record_id)
         raw["inserted"] += 1
         now = datetime.now(timezone.utc)
-        pending.append(
-            {
-                "id": uuid.uuid4(),
-                "user_id": uid,
-                "metric_type": str(mapped["metric_type"]),
-                "start_at": start_at,
-                "end_at": mapped["end_at"],
-                "value_json": mapped["value_json"],
-                "unit": mapped["unit"],
-                "source_provider": SOURCE_PROVIDER,
-                "source_record_id": record_id,
-                "source_device_id": SOURCE_DEVICE_ID,
-                "recording_method": mapped["recording_method"],
-                "confidence": 1.0,
-                "metadata_json": {
-                    "import_file": import_filename,
-                    "export_key": key,
-                },
-                "created_at": now,
-                "updated_at": now,
-            }
-        )
+        entry = {
+            "id": uuid.uuid4(),
+            "user_id": uid,
+            "metric_type": str(mapped["metric_type"]),
+            "start_at": start_at,
+            "end_at": mapped["end_at"],
+            "value_json": mapped["value_json"],
+            "unit": mapped["unit"],
+            "source_provider": SOURCE_PROVIDER,
+            "source_record_id": record_id,
+            "source_device_id": SOURCE_DEVICE_ID,
+            "recording_method": mapped["recording_method"],
+            "confidence": 1.0,
+            "metadata_json": {
+                "import_file": import_filename,
+                "export_key": key,
+            },
+            "created_at": now,
+            "updated_at": now,
+        }
+        if str(mapped["metric_type"]) == str(MetricType.WEIGHT):
+            weight_pending.append(entry)
+        else:
+            pending.append(entry)
         if len(pending) >= INSERT_BATCH:
             _flush_samples()
     _flush_samples()
+
+    # Weight rows are processed chronologically at the end of the raw stream
+    # so each reading compares against the latest prior plausible weight,
+    # including earlier rows from this same import.
+    if weight_pending and not dry_run:
+        from drhiro_api.services.weight_quality import (
+            apply_implausible_weight_flag,
+            apply_weight_jump_flag,
+        )
+
+        weight_pending.sort(key=lambda e: e["start_at"])
+        for entry in weight_pending:
+            w = (entry.get("value_json") or {}).get("weight_kg")
+            md = apply_implausible_weight_flag(w, entry.get("metadata_json"))
+            md = apply_weight_jump_flag(db, uid, entry["start_at"], w, md)
+            entry["metadata_json"] = md
+            db.add(Measurement(**entry))
+            db.flush()
+        db.commit()
 
     # ── daily aggregates (gap-fill) ──────────────────────────────────────────
     #

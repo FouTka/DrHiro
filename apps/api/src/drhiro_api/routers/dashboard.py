@@ -65,6 +65,12 @@ def _measurements_since(db: Session, user_id: uuid.UUID, days: int) -> list[dict
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     q = db.query(Measurement).filter(
         Measurement.user_id == user_id, Measurement.start_at >= cutoff)
+    # Null-amount water/drink rows are audit artifacts, not intake. They must
+    # never contribute to any aggregate or count.
+    q = q.filter(text(
+        "(measurements.metric_type <> 'water'"
+        " OR (measurements.value_json->>'amount_ml') IS NOT NULL)"
+    ))
     if _ledger_soft_delete_available(db):
         # A soft-deleted liquid must not appear in any daily total. Expressed as
         # guarded raw SQL because the column is not ORM-mapped (a schema without
@@ -214,9 +220,11 @@ def dashboard_today(user: User = Depends(get_current_user), db: Session = Depend
         ("bpm", "heart_rate"),
     )
     water_today = sum(
-        (m["value_json"].get("amount_ml") or 0)
+        float((m.get("value_json") or {}).get("amount_ml") or 0)
         for m in measurements
-        if m["metric_type"] == MetricType.WATER and m["start_at"] >= today_start
+        if m["metric_type"] == MetricType.WATER
+        and m["start_at"] >= today_start
+        and (m.get("value_json") or {}).get("amount_ml") is not None
     )
     # Liquid breakdown by category (value_json may carry a "category" key;
     # missing -> "water" for backward compat with old rows).
@@ -243,9 +251,11 @@ def dashboard_today(user: User = Depends(get_current_user), db: Session = Depend
         if m["metric_type"] != MetricType.WATER or m["start_at"] < today_start:
             continue
         value = m.get("value_json") or {}
+        if value.get("amount_ml") is None:
+            continue
         cat = value.get("category") or "water"
         canon, legacy = liquid_map.get(cat, ("other", "non_alcoholic"))
-        ml = value.get("amount_ml", 0) or 0
+        ml = value.get("amount_ml") or 0
         liquid_today[canon] += ml
         if legacy:
             liquid_today[legacy] += ml
@@ -592,7 +602,8 @@ def list_activities(date: str | None = Query(None), days: int = Query(30, ge=1, 
     if date:
         d = date_type.fromisoformat(date)
         rows = (db.query(Activity)
-                .filter(Activity.user_id == user.id, Activity.activity_date == d)
+                .filter(Activity.user_id == user.id, Activity.activity_date == d,
+                        Activity.deleted_at.is_(None))
                 .order_by(Activity.created_at).all())
         items = [_activity_out(a) for a in rows]
         ex_start, ex_end = local_calendar_date_window(d.isoformat(), tz)
@@ -603,7 +614,8 @@ def list_activities(date: str | None = Query(None), days: int = Query(30, ge=1, 
     end = nutrition_date(datetime.now(timezone.utc), tz)
     start = end - timedelta(days=days - 1)
     rows = (db.query(Activity)
-            .filter(Activity.user_id == user.id, Activity.activity_date >= start, Activity.activity_date <= end)
+            .filter(Activity.user_id == user.id, Activity.activity_date >= start,
+                    Activity.activity_date <= end, Activity.deleted_at.is_(None))
             .all())
     by_day: dict[str, float] = {}
     sessions_by_day: dict[str, int] = {}
@@ -687,7 +699,8 @@ def create_activity(req: ActivityCreate, user: User = Depends(get_current_user),
 
 @router.delete("/activities/{activity_id}")
 def delete_activity(activity_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    a = db.query(Activity).filter(Activity.id == activity_id, Activity.user_id == user.id).first()
+    a = db.query(Activity).filter(Activity.id == activity_id, Activity.user_id == user.id,
+                                  Activity.deleted_at.is_(None)).first()
     if not a:
         raise HTTPException(status_code=404, detail="Activity not found")
     db.delete(a)
@@ -727,7 +740,8 @@ def energy_balance(days: int = Query(30, ge=1, le=366),
     # sport activities by day
     acts = (db.query(Activity)
             .filter(Activity.user_id == user.id,
-                    Activity.activity_date >= start, Activity.activity_date <= end).all())
+                    Activity.activity_date >= start, Activity.activity_date <= end,
+                    Activity.deleted_at.is_(None)).all())
     sport: dict[str, float] = {}
     for a in acts:
         sport[a.activity_date.isoformat()] = sport.get(a.activity_date.isoformat(), 0.0) + a.calories_burned
@@ -1172,7 +1186,8 @@ def trends_bucketed(
         # sport (manual Activity rows) by local day
         sport_rows = (db.query(Activity)
                       .filter(Activity.user_id == user.id,
-                              Activity.activity_date >= start, Activity.activity_date <= end)
+                              Activity.activity_date >= start, Activity.activity_date <= end,
+                              Activity.deleted_at.is_(None))
                       .all())
         sport: dict[date_type, float] = {}
         for a in sport_rows:
@@ -1222,6 +1237,76 @@ def trends_bucketed(
             d = day_at(i)
             lab = bucket_of(datetime.combine(d, datetime.min.time(), tzinfo=tz) + timedelta(hours=h))[1]
             points.append({"date": d.isoformat(), "value": round(v, 1), "label": lab})
+        return {"granularity": granularity, "metric": metric, "period_label": period_label,
+                "period_key": period_key, "points": points}
+
+    # ---- balance_kcal: daily energy balance (intake - burned) per bucket ----
+    # Same definition as /energy-balance: burned = BMR + walking (tracker active
+    # calories, else steps*0.04) + sport (manual activities). A bucket that holds
+    # no day with any recorded intake/activity stays null — an empty day is not a
+    # deficit, and future days never count.
+    if metric in ("balance_kcal", "balance"):
+        bmr = user.basal_metabolism_kcal or 0.0
+        today_nd = nutrition_date(datetime.now(timezone.utc), tz)
+        last_day = min(end - timedelta(days=1), today_nd)
+        if last_day < start:
+            return {"granularity": granularity, "metric": metric, "period_label": period_label,
+                    "period_key": period_key,
+                    "points": [{"date": day_at(i).isoformat(), "value": None, "label": ""}
+                               for i in range(n)]}
+        meals = (db.query(Meal)
+                 .filter(Meal.user_id == user.id, Meal.eaten_at >= start_dt, Meal.eaten_at < end_dt,
+                         Meal.status != "deleted")
+                 .all())
+        intake: dict[date_type, float] = {}
+        for m in meals:
+            dd = nutrition_date(m.eaten_at.astimezone(tz), tz)
+            intake[dd] = intake.get(dd, 0.0) + float((m.totals_json or {}).get("kcal") or 0)
+        sport_rows = (db.query(Activity)
+                      .filter(Activity.user_id == user.id,
+                              Activity.activity_date >= start, Activity.activity_date <= last_day,
+                              Activity.deleted_at.is_(None))
+                      .all())
+        sport: dict[date_type, float] = {}
+        for a in sport_rows:
+            sport[a.activity_date] = sport.get(a.activity_date, 0.0) + float(a.calories_burned or 0)
+        meas = (db.query(Measurement)
+                .filter(Measurement.user_id == user.id,
+                        Measurement.start_at >= cal_start_dt, Measurement.start_at < cal_end_dt))
+        if _ledger_soft_delete_available(db):
+            meas = meas.filter(text("measurements.deleted_at IS NULL"))
+        active: dict[date_type, float] = {}
+        steps_by_day: dict[date_type, float] = {}
+        active_avail = False
+        for m in meas.all():
+            day = local_calendar_date(m.start_at, tz)
+            if m.metric_type == MetricType.ACTIVE_CALORIES:
+                active[day] = active.get(day, 0.0) + float((m.value_json or {}).get("value")
+                                                           or (m.value_json or {}).get("count") or 0)
+                active_avail = True
+            elif m.metric_type == MetricType.STEPS:
+                steps_by_day[day] = steps_by_day.get(day, 0.0) + float(
+                    (m.value_json or {}).get("count") or (m.value_json or {}).get("value")
+                    or (m.value_json or {}).get("steps") or 0)
+        acc: list[list[float]] = [[] for _ in range(n)]
+        dcur = start
+        while dcur <= last_day:
+            steps = steps_by_day.get(dcur, 0.0)
+            walking = active.get(dcur, 0.0) if active_avail else (steps * 0.04)
+            has_data = (dcur in intake) or (dcur in sport) or (dcur in active) or steps > 0
+            if has_data:
+                idx, _ = bucket_of_cal(dcur)
+                if idx is not None:
+                    burned = bmr + walking + sport.get(dcur, 0.0)
+                    acc[idx].append(intake.get(dcur, 0.0) - burned)
+            dcur += timedelta(days=1)
+        points = []
+        for i in range(n):
+            d = day_at(i)
+            lab = bucket_of(datetime.combine(d, datetime.min.time(), tzinfo=tz) + timedelta(hours=h))[1]
+            pts = acc[i]
+            points.append({"date": d.isoformat(), "label": lab,
+                           "value": round(sum(pts), 1) if pts else None})
         return {"granularity": granularity, "metric": metric, "period_label": period_label,
                 "period_key": period_key, "points": points}
 
@@ -1315,6 +1400,8 @@ def trends_bucketed(
             .filter(Measurement.user_id == user.id,
                     Measurement.metric_type == mt,
                     Measurement.start_at >= _win_start, Measurement.start_at < _win_end))
+    if mt == MetricType.WATER:
+        rows = rows.filter(text("(measurements.value_json->>'amount_ml') IS NOT NULL"))
     if _ledger_soft_delete_available(db):
         # A soft-deleted liquid must not appear in any daily total. Expressed as
         # guarded raw SQL because the column is not ORM-mapped (a schema without
@@ -1329,6 +1416,8 @@ def trends_bucketed(
     bucket_records: list[list[dict]] = [[] for _ in range(n)]
     bucket_vals: list[list[float]] = [[] for _ in range(n)]
     for m in rows:
+        if mt == MetricType.WATER and (m.value_json or {}).get("amount_ml") is None:
+            continue
         md = getattr(m, "metadata_json", None)
         if mt == MetricType.SLEEP:
             wd = sleep_day({"start_at": m.start_at, "end_at": getattr(m, "end_at", None),
@@ -1489,6 +1578,7 @@ def liquids_bucketed(
             .filter(Measurement.user_id == user.id,
                     Measurement.metric_type == MetricType.WATER,
                     Measurement.start_at >= start_dt, Measurement.start_at < end_dt))
+    rows = rows.filter(text("(measurements.value_json->>'amount_ml') IS NOT NULL"))
     if _ledger_soft_delete_available(db):
         # A soft-deleted liquid must not appear in any daily total. Expressed as
         # guarded raw SQL because the column is not ORM-mapped (a schema without
@@ -1501,7 +1591,7 @@ def liquids_bucketed(
     canon_buckets = [dict((c, 0) for c in canon_cats) for _ in range(n)]
     for m in rows:
         vj = m.value_json or {}
-        amt = vj.get("amount_ml") or vj.get("volume_ml") or vj.get("water_ml")
+        amt = vj.get("amount_ml")
         if amt is None:
             continue
         idx, _ = bucket_of(m.start_at.astimezone(tz))

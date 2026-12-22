@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="DRHIRO_", env_file=".env", extra="ignore")
 
     app_name: str = "drHiro Core API"
-    version: str = "0.12.0-k"
+    version: str = "0.12.0-u"
     debug: bool = False
 
     database_url: str = "postgresql+psycopg://drhiro:drhiro@localhost:5432/drhiro"
@@ -42,6 +42,14 @@ class Settings(BaseSettings):
     llm_api_url: str = "http://100.119.202.68:8000/v1"
     llm_api_key: str = ""
     llm_model: str = "E:\Models\Qwen3.8-27B-UD-Q4_K_M.gguf"
+
+    # Utility LLM for short helper calls (food sanity check, Croatian food-name
+    # translation, correction-rule extraction). Served locally by llama.cpp on the
+    # RTX 3060 (omarchy :18080) so these tiny prompts never prefill the main
+    # 95B chain's prefix cache. Empty URL = fall back to the main LLM.
+    utility_llm_api_url: str = ""
+    utility_llm_api_key: str = ""
+    utility_llm_model: str = ""
 
     # Questionnarium — patient health Q&A grounded in the record. The gateway
     # is OpenAI-compatible chat; the lab switches the underlying model profile

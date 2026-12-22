@@ -22,6 +22,7 @@ from drhiro_api.db import get_db
 from drhiro_api.deps import get_current_user
 from drhiro_api.models import DeviceConnection, IngestBatch, Measurement, User
 from drhiro_api.security import audit
+from drhiro_api.services.weight_quality import apply_weight_jump_flag
 from drhiro_schema.metrics import HEALTH_CONNECT_RECORD_MAP, PLAUSIBLE_RANGES, MetricType
 from drhiro_schema.values import VALUE_SCHEMAS
 
@@ -154,6 +155,11 @@ def ingest_health_connect_batch(
             continue
 
         seen.add(rec.source_record_id)
+        md = {"source_timezone": rec.source_timezone, "device": rec.device}
+        if metric_type == MetricType.WEIGHT and isinstance(rec.values, dict):
+            md = apply_weight_jump_flag(
+                db, user.id, rec.start_at, rec.values.get("weight_kg"), md
+            )
         db.add(
             Measurement(
                 user_id=user.id,
@@ -167,9 +173,12 @@ def ingest_health_connect_batch(
                 source_device_id=(rec.device or {}).get("model") or conn.id.hex,
                 recording_method="automatic",
                 confidence=1.0,
-                metadata_json={"source_timezone": rec.source_timezone, "device": rec.device},
+                metadata_json=md,
             )
         )
+        # autoflush is off; flush so a later weight in the same batch sees
+        # this row as its "prior" measurement.
+        db.flush()
         accepted += 1
 
     # Idempotency key tracking: a batch_id map would live in Redis in prod.
@@ -245,18 +254,22 @@ def _validate_measured_at(measured_at: datetime | None) -> None:
 
 def _manual_measurement(db: Session, user: User, metric_type: str, values: dict, measured_at: datetime | None, method: str = "manual", note: str | None = None) -> Measurement:
     _validate_measured_at(measured_at)
+    start_at = measured_at or datetime.now()
+    md = {"note": note} if note else None
+    if metric_type == MetricType.WEIGHT and isinstance(values, dict):
+        md = apply_weight_jump_flag(db, user.id, start_at, values.get("weight_kg"), md)
     m = Measurement(
         user_id=user.id,
         metric_type=metric_type,
-        start_at=measured_at or datetime.now(),
-        end_at=measured_at or datetime.now(),
+        start_at=start_at,
+        end_at=start_at,
         value_json=values,
         unit=_unit_for(metric_type),
         source_provider="manual",
         source_record_id=f"manual-{uuid.uuid4().hex}",
         recording_method=method,
         confidence=1.0,
-        metadata_json={"note": note} if note else None,
+        metadata_json=md,
     )
     db.add(m)
     db.flush()

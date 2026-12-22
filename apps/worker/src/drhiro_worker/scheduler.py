@@ -33,6 +33,8 @@ PERIODIC = [
     ("files_retention", "03:30", "drhiro_worker.files.expire_files"),
     ("backup_staleness", "09:00", "drhiro_worker.jobs_backup.check_backup_staleness"),
     ("food_micros_backfill", "03:45", "drhiro_worker.jobs_food_micros.backfill_food_micros"),
+    # Health rollups: steps/sleep/heart_rate only (no nutrition/water/weight).
+    ("daily_aggregates", "04:00", "drhiro_worker.jobs_daily_aggregates.run_daily_aggregates"),
 ]
 
 
