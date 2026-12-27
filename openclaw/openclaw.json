@@ -5,7 +5,7 @@
       "model": {
         "primary": "${OPENCLAW_MODEL}"
       },
-      "timeoutSeconds": 600,
+      "timeoutSeconds": 1200,
       "heartbeat": {
         "target": "none"
       },
@@ -15,13 +15,13 @@
       "compaction": {
         "enabled": true,
         "thinkingLevel": "off",
-        "maxActiveTranscriptBytes": 120000,
-        "timeoutSeconds": 300,
+        "maxActiveTranscriptBytes": "250kb",
+        "timeoutSeconds": 1800,
         "memoryFlush": {
           "enabled": false
         },
         "keepRecentTokens": 12000,
-        "model": "qwen-compact/qwen-compact"
+        "model": "qwen-local/mistral-5-nano"
       }
     }
   },
@@ -30,18 +30,18 @@
     "providers": {
       "qwen-local": {
         "api": "openai-completions",
-        "baseUrl": "http://100.119.202.68:8000/v1",
+        "baseUrl": "http://100.75.78.18:18000/v1",
         "apiKey": "local-qwen-noauth",
         "models": [
           {
-            "id": "Qwen3.6-27B-Q4_K_M_MTP.gguf",
-            "name": "Qwen 27B MTP (Windows box)",
-            "contextWindow": 65536
+            "id": "mistral-5-nano",
+            "name": "Mistral 5 Nano (omarchy 3090)",
+            "contextWindow": 262144
           },
           {
-            "id": "Qwen3.8-27B-UD-Q4_K_M.gguf",
-            "name": "Qwen 3.8 27B UD Q4_K_M (Windows box)",
-            "contextWindow": 65536,
+            "id": "mistral-5-nano",
+            "name": "Mistral 5 Nano (omarchy 3090)",
+            "contextWindow": 262144,
             "input": [
               "text",
               "image"
@@ -62,18 +62,18 @@
             }
           }
         ],
-        "timeoutSeconds": 240
+        "timeoutSeconds": 1200
       },
       "qwen-compact": {
         "api": "openai-completions",
-        "baseUrl": "http://100.119.202.68:8000/v1",
+        "baseUrl": "http://100.75.78.18:18000/v1",
         "apiKey": "local-qwen-noauth",
-        "timeoutSeconds": 300,
+        "timeoutSeconds": 1800,
         "models": [
           {
-            "id": "qwen-compact",
-            "name": "Qwen 3.8 27B - compaction (thinking disabled)",
-            "contextWindow": 65536,
+            "id": "mistral-5-nano",
+            "name": "Mistral 5 Nano (compaction)",
+            "contextWindow": 262144,
             "reasoning": false,
             "params": {
               "chat_template_kwargs": {
@@ -120,7 +120,15 @@
           "DRHIRO_TELEGRAM_ID": "${DRHIRO_TELEGRAM_ID}"
         }
       }
-    }
+    },
+    "workshop": {
+      "autonomous": {
+        "mode": "off"
+      }
+    },
+    "allowBundled": [
+      "__none__"
+    ]
   },
   "commands": {
     "ownerAllowFrom": [
@@ -148,11 +156,8 @@
       "ls",
       "write",
       "edit",
-      "skill_workshop",
       "memory_search",
-      "memory_get",
-      "web_search",
-      "web_fetch"
+      "memory_get"
     ]
   },
   "plugins": {

@@ -65,6 +65,7 @@ def llm_values_plausible(
             ],
             temperature=0.0,
             timeout=SANITY_TIMEOUT_S,
+            utility=True,
         )
     except Exception:
         _unavailable_until = time.monotonic() + FAILURE_COOLDOWN_S

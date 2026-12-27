@@ -4,19 +4,21 @@ bridge gateway so the intelligent-meal container can reach the VPS-host
 Camoufox + tunnel for DuckDuckGo nutrition lookups.
 
 Host-side service. Bind 172.20.0.1:<port>. Callable from containers as:
-  POST http://172.20.0.1:8098/lookup   {"query": "..."}
+  POST http://172.20.0.1:8098/lookup   {"query": "...", "budget_s": 20}
   GET  http://172.20.0.1:8098/health
+
+Single-threaded on purpose: the persistent Camoufox browser (sync Playwright)
+is owned by the main thread; one lookup at a time, hard-capped at BUDGET_S.
 """
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import sys
-import threading
 
 import ddg_fallback
 
 HOST = "172.20.0.1"
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8098
-_LOOKUP_LOCK = threading.Lock()
+MAX_BUDGET_S = 20.0
 
 
 class H(BaseHTTPRequestHandler):
@@ -41,15 +43,15 @@ class H(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         try:
             ln = int(self.headers.get("Content-Length", 0))
-            q = json.loads(self.rfile.read(ln)).get("query", "")
+            body = json.loads(self.rfile.read(ln))
+            q = body.get("query", "")
+            budget = min(float(body.get("budget_s") or MAX_BUDGET_S), MAX_BUDGET_S)
         except Exception:
             return self._send(400, {"error": "bad json, need {query}"})
         if not q:
             return self._send(400, {"error": "empty query"})
         try:
-            with _LOOKUP_LOCK:
-                # throttle: DDG one query at a time through the shared browser
-                result = ddg_fallback.search_nutrition(q)
+            result = ddg_fallback.search_nutrition(q, budget_s=budget)
             return self._send(200, result)
         except Exception as e:
             return self._send(500, {"error": str(e), "candidates": []})
@@ -57,4 +59,4 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"ddg-http listening on {HOST}:{PORT}", flush=True)
-    ThreadingHTTPServer((HOST, PORT), H).serve_forever()
+    HTTPServer((HOST, PORT), H).serve_forever()

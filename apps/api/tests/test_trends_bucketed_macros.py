@@ -359,3 +359,69 @@ def test_blood_pressure_uses_local_day(client, db, user_a):
     out = _get(client, user_a, "day", metric="blood_pressure_systolic")
     assert out["points"][0]["value"] == 118.0
     assert all(p["value"] is None for p in out["points"][1:])
+
+
+# ---------------------------------------------------------------------------
+# Calorie balance — the "Calorie balance" tile popup used to plot the INTAKE
+# series (only `calories` was served); `balance_kcal` must exist and mirror
+# /energy-balance's arithmetic.
+# ---------------------------------------------------------------------------
+
+def _activity(db, user, day, kcal):
+    from drhiro_api.models import Activity
+
+    a = Activity(user_id=user.id, activity_date=day, title="run", calories_burned=kcal)
+    db.add(a)
+    db.commit()
+    db.refresh(a)
+    return a
+
+
+def test_balance_kcal_is_served(client, user_a):
+    r = client.get(
+        "/api/v1/trends/bucketed?metric=balance_kcal&granularity=day&offset=0",
+        headers=auth_headers(user_a),
+    )
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["metric"] == "balance_kcal"
+    assert [p["label"] for p in out["points"]] == ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def test_balance_day_is_intake_minus_bmr_and_sport(client, db, user_a):
+    user_a.basal_metabolism_kcal = 1800
+    db.commit()
+    monday = _this_monday()
+    _meal(db, user_a, _local_day_at(monday, 12), 2000, 100, 200, 60)
+    _activity(db, user_a, monday, 300)
+    out = _get(client, user_a, "day", metric="balance_kcal")
+    mon = out["points"][0]
+    assert mon["value"] == round(2000 - (1800 + 300), 1)
+    # days with no intake/activity stay null — an empty day is not a deficit
+    assert all(p["value"] is None for p in out["points"][1:])
+
+
+def test_balance_day_buckets_use_their_own_day(client, db, user_a):
+    """Meals on separate days land in separate buckets (last week, fully past)."""
+    user_a.basal_metabolism_kcal = 1800
+    db.commit()
+    monday = _this_monday() - timedelta(days=7)
+    _meal(db, user_a, _local_day_at(monday, 12), 2200, 100, 200, 60)
+    _meal(db, user_a, _local_day_at(monday + timedelta(days=1), 12), 1500, 100, 200, 60)
+    out = _get(client, user_a, "day", offset=1, metric="balance_kcal")
+    assert out["points"][0]["value"] == 400.0
+    assert out["points"][1]["value"] == -300.0
+    assert all(p["value"] is None for p in out["points"][2:])
+
+
+def test_balance_matches_energy_balance_for_the_day(client, db, user_a):
+    """The day bucket must equal /energy-balance's balance_kcal for that date."""
+    user_a.basal_metabolism_kcal = 1800
+    db.commit()
+    today = datetime.now(TZ).date()
+    if today.weekday() != 0:
+        return  # the D window starts Monday; the comparison only holds inside it
+    _meal(db, user_a, _local_day_at(today, 9), 800, 40, 90, 25)
+    day_out = _get(client, user_a, "day", metric="balance_kcal")
+    eb = client.get("/api/v1/energy-balance?days=1", headers=auth_headers(user_a)).json()
+    assert day_out["points"][0]["value"] == eb["points"][-1]["balance_kcal"]

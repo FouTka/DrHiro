@@ -30,6 +30,7 @@ from drhiro_api.food_search import (
 )
 from drhiro_api.config import get_settings
 from drhiro_api.services.jev_client import jev_verify
+from drhiro_api.services.food_micros import attach_micro_food
 from drhiro_api.services.food_sanity import llm_values_plausible
 from drhiro_api.services.food_translate import translate_food_to_english
 from drhiro_api.models import DataSource, Food, FoodCatalogItem, FoodNutrient, Meal, MealItem, Nutrient, User
@@ -93,6 +94,22 @@ def _unresolved_items(meal) -> list:
     ]
 
 
+_DROPPED_NUTRIENT_KEYS = ("salt_g", "sugar_g")
+
+
+def _public_nutrients(nutrients):
+    """Strip retired salt_g/sugar_g keys from a stored nutrient dict.
+
+    Both fields were always null in practice and are no longer part of the
+    API schema. Legacy rows may still carry the keys, so filter them on read
+    without rewriting stored history. A salt value, if ever needed, is derived
+    from sodium: salt_g = sodium_mg * 2.5 / 1000.
+    """
+    if not isinstance(nutrients, dict):
+        return nutrients
+    return {k: v for k, v in nutrients.items() if k not in _DROPPED_NUTRIENT_KEYS}
+
+
 def _meal_to_out(meal: Meal) -> MealOut:
     return MealOut(
         id=str(meal.id),
@@ -113,7 +130,7 @@ def _meal_to_out(meal: Meal) -> MealOut:
                 "quantity": i.quantity,
                 "unit": i.unit,
                 "grams": i.grams,
-                "nutrients_json": i.nutrients_json,
+                "nutrients_json": _public_nutrients(i.nutrients_json),
                 "source": i.source,
                 "confidence": i.confidence,
                 "user_corrected": i.user_corrected,
@@ -449,7 +466,10 @@ def _recompute_totals(meal: Meal) -> dict:
     drift away from the sum of its items.
     """
     kcal = protein = carbs = fat = fiber = 0.0
+    sodium = 0.0
+    has_sodium = False
     estimated = False
+    sources: list[str] = []
     for i in meal.items:
         if (i.confidence if i.confidence is not None else 0.0) < 0.8:
             estimated = True
@@ -459,12 +479,24 @@ def _recompute_totals(meal: Meal) -> dict:
         carbs += n.get("carbs_g") or 0.0
         fat += n.get("fat_g") or 0.0
         fiber += n.get("fiber_g") or 0.0
+        if n.get("sodium_mg") is not None:
+            sodium += float(n.get("sodium_mg") or 0.0)
+            has_sodium = True
+        item_sources = n.get("sources")
+        if isinstance(item_sources, list):
+            for s in item_sources:
+                if s and s not in sources:
+                    sources.append(s)
+        if i.source and i.source not in sources:
+            sources.append(i.source)
     return {
         "kcal": round(kcal, 1),
         "protein_g": round(protein, 1),
         "carbs_g": round(carbs, 1),
         "fat_g": round(fat, 1),
         "fiber_g": round(fiber, 1),
+        "sodium_mg": round(sodium, 1) if has_sodium else None,
+        "sources": sources,
         "estimated": estimated,
     }
 
@@ -634,6 +666,12 @@ def create_meal(req: MealCreateRequest, user: User = Depends(get_current_user), 
             source=source or "manual",
             confidence=conf,
         )
+        if item.food_catalog_item_id is None:
+            # Attach the canonical food for micros at creation time so a fresh
+            # from-text meal shows values without a separate match call.
+            # Best-effort: never fails the log. Explicit catalog picks are
+            # left untouched (they already resolve via food_catalog_item_id).
+            attach_micro_food(db, mi)
         db.add(mi)
         if nutrients:
             totals_kcal += nutrients.get("kcal") or 0
@@ -828,6 +866,9 @@ class MealItemPatch(BaseModel):
     quantity: float | None = None
     unit: str | None = None
     grams: float | None = None
+    # Correcting a drink's portion: a glass of wine 250 ml -> 150 ml. Without this
+    # the field could not be patched at all and the agent hunted endpoints for it.
+    volume_ml: float | None = None
     # Explicit food re-pointing: same identifier shape GET /meals/foods/search
     # returns ("external_id"); "food_catalog_item_id" accepted as alias so a UI
     # can pipe search results straight in.
@@ -842,8 +883,6 @@ class MealItemPatch(BaseModel):
     carbs_per_100g: float | None = None
     fat_per_100g: float | None = None
     fiber_per_100g: float | None = None
-    sugar_per_100g: float | None = None
-    salt_g_per_100g: float | None = None
 
 
 @router.patch("/{meal_id}/items/{item_id}", response_model=MealOut)
@@ -868,6 +907,8 @@ def patch_meal_item(meal_id: str, item_id: str, req: MealItemPatch, user: User =
         item.unit = req.unit
     if req.grams is not None:
         item.grams = req.grams
+    if req.volume_ml is not None:
+        item.volume_ml = req.volume_ml
     # Custom nutrition override: if the user supplied any *_per_100g value,
     # write nutrients_json DIRECTLY from those values (scaled by grams/100),
     # skipping catalog resolution entirely. This lets the agent store exact
@@ -877,8 +918,7 @@ def patch_meal_item(meal_id: str, item_id: str, req: MealItemPatch, user: User =
     custom_nutrients = {
         name: getattr(req, name)
         for name in ("kcal_per_100g", "protein_per_100g", "carbs_per_100g",
-                     "fat_per_100g", "fiber_per_100g", "sugar_per_100g",
-                     "salt_g_per_100g")
+                     "fat_per_100g", "fiber_per_100g")
         if getattr(req, name) is not None
     }
     if custom_nutrients:
@@ -890,8 +930,6 @@ def patch_meal_item(meal_id: str, item_id: str, req: MealItemPatch, user: User =
             "carbs_g": custom_nutrients["carbs_per_100g"] * factor if "carbs_per_100g" in custom_nutrients else None,
             "fat_g": custom_nutrients["fat_per_100g"] * factor if "fat_per_100g" in custom_nutrients else None,
             "fiber_g": custom_nutrients["fiber_per_100g"] * factor if "fiber_per_100g" in custom_nutrients else None,
-            "sugar_g": custom_nutrients["sugar_per_100g"] * factor if "sugar_per_100g" in custom_nutrients else None,
-            "salt_g": custom_nutrients["salt_g_per_100g"] * factor if "salt_g_per_100g" in custom_nutrients else None,
             "sources": ["user-provided-per-100g"],
         }
         item.nutrients_json = n

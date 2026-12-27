@@ -240,6 +240,7 @@ def _llm_translate(text: str) -> str:
             [{"role": "system", "content": _SYSTEM},
              {"role": "user", "content": text}],
             temperature=0.0,
+            utility=True,
         )
     except Exception:
         log.exception("food translation failed; falling back to original text")

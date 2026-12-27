@@ -101,7 +101,11 @@ def _get_measurement(db: Session, user: User, mid: str) -> Measurement:
         raise HTTPException(status_code=404, detail="Measurement not found.")
     m = (
         db.query(Measurement)
-        .filter(Measurement.id == mid_uuid, Measurement.user_id == user.id)
+        .filter(
+            Measurement.id == mid_uuid,
+            Measurement.user_id == user.id,
+            Measurement.deleted_at.is_(None),
+        )
         .first()
     )
     if not m:
@@ -124,6 +128,10 @@ def log_data_point(
         raise HTTPException(status_code=422, detail="metric_type is required.")
     now = datetime.now(timezone.utc)
     start = req.measured_at or now
+    md = {"note": req.note} if req.note else None
+    if metric == "weight" and isinstance(req.value, dict):
+        from drhiro_api.services.weight_quality import apply_weight_jump_flag
+        md = apply_weight_jump_flag(db, user.id, start, req.value.get("weight_kg"), md)
     m = Measurement(
         user_id=user.id,
         metric_type=metric,
@@ -135,7 +143,7 @@ def log_data_point(
         source_record_id=f"manual-{uuid.uuid4().hex}",
         recording_method="manual",
         confidence=1.0,
-        metadata_json={"note": req.note} if req.note else None,
+        metadata_json=md,
     )
     db.add(m)
     audit(db, "user", str(user.id), user.id, f"ingest.manual_{metric}", "measurement", str(m.id))
@@ -154,7 +162,10 @@ def list_data_points(
     db: Session = Depends(get_db),
 ):
     """Find measurements. Filter by metric_type and/or time window."""
-    q = db.query(Measurement).filter(Measurement.user_id == user.id)
+    q = db.query(Measurement).filter(
+        Measurement.user_id == user.id,
+        Measurement.deleted_at.is_(None),
+    )
     if metric_type:
         q = q.filter(Measurement.metric_type == metric_type.strip().lower())
     if from_:
@@ -223,7 +234,11 @@ def update_activity(
         raise HTTPException(status_code=404, detail="Activity not found.")
     a = (
         db.query(Activity)
-        .filter(Activity.id == aid_uuid, Activity.user_id == user.id)
+        .filter(
+            Activity.id == aid_uuid,
+            Activity.user_id == user.id,
+            Activity.deleted_at.is_(None),
+        )
         .first()
     )
     if not a:

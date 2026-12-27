@@ -74,6 +74,7 @@ def llm_proposer(operation_id: str, text: str):
             },
         ],
         temperature=0.1,
+        utility=True,
     )
     try:
         start = raw.index("{")

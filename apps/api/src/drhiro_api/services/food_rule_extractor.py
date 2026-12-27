@@ -57,7 +57,8 @@ def extract_rule(
                         corrected=(corrected_name or "")[:100],
                     ),
                 },
-            ]
+            ],
+            utility=True,
         )
     except Exception:
         log.exception("LLM rule extraction failed")
